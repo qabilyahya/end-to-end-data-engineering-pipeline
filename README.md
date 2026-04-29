@@ -1,66 +1,233 @@
-# Guide du projet SciPulse
+# SciPulse — Observatoire Scientifique
 
-## Introduction
+> Pipeline de données complet pour l'exploration et la visualisation d'articles scientifiques ArXiv et de posts Hacker News.
 
-Le projet SciPulse a pour objectif d'explorer un pipeline de traitement de données (un « ETL ») autour de la pile **EslasticStack**.
-Celle-ci se compose de trois éléments distincts :
-- **Elasticsearch** : l'espace de stockage + uun moteur de recherche dérivé de **Lucene** ;
-- **Logstash**  : Un outils d'ingestion et de traitement des données ;
-- **Kibana** : un outil de visualisation et d'inspection de données
+---
 
-Au-delà de ce noyau, le projet utilise aussi :
-- **MinIO** : un outil de stockage répliquant des buckets S3 d'AWS sur un disque local
-- **PostgreSQL** : une base de données relationnelle (en réalité, désormais, multi-paradigmes)
+## 🏗️ Architecture
 
-## Le projet
+```
+ArXiv JSON (100k articles)
+        │
+        ▼
+  Logstash Pipeline ──────────────► arxiv-papers-raw (Elasticsearch)
+        │                                    │
+        │                                    ▼
+        │                         Python Bulk Ingest
+        │                                    │
+        ▼                                    ▼
+Great Expectations              arxiv-papers (mapping optimisé)
+  (Validation qualité)                       │
+        │                                    ▼
+        │                         TF-IDF Enrichissement
+        │                         (mots-clés automatiques)
+        ▼                                    │
+  PostgreSQL                                 ▼
+        │                         Kibana Dashboard
+        ▼
+   dbt Models
+   (staging + marts)
+        │
+        ▼
+  Airflow DAGs
+  (Orchestration)
+```
 
-L'objectif du projet est de mettre sur pied un outil d'analyse de texte pour la veille scientifique.
-Nous voulons examiner le corpus d'articles déposés sur le site [ArXiv](htpps://arxiv.org), une immense base de documents scientifiques en pré-publication, c'est-à-dire à une étape où les résultats de recherche n'ont pas encore été relus par des pairs.
-A ce stade, les articles n'ont pas encore été acceptés par des revues scientifiques et ne sont donc pas soumis au droit (et aux frais !) d'accès.
+---
 
-**ArXiv** étant un dépôt qui rassemble de nombreuses disciplines, nous vourons nous limiter à un partie des ressources, par exemple celle qui concerne l'informatique et l'apprentissage automatique.
+## 🛠️ Stack Technique
 
-Pour établir la portée de l'exploration, nous choisirons certaines catégories, ou domaines de recherche, qu'ArXiv appelle des **contextes**. Ceux-ci sont référencés par des codes, comme `cs` pour l'informatique (Computer Science) ou `math` pour les mathématiques, ou `econ`pour l'économie.
+| Composant | Technologie |
+|-----------|-------------|
+| Moteur de recherche | Elasticsearch 8.13 |
+| Visualisation | Kibana 8.13 |
+| Ingestion | Logstash 8.13 + Python |
+| Orchestration | Apache Airflow 2.9 |
+| Transformation | dbt-postgres |
+| Qualité données | Great Expectations 1.17 |
+| Stockage relationnel | PostgreSQL 16 |
+| Object Storage | MinIO |
+| ML / NLP | Scikit-learn (TF-IDF) |
+| Containerisation | Docker Compose |
 
-Dans sa forme définitive, notre projet devrait scruter les nouvelles publications du domaine choisi en consultant l'API d'ArXiv (il existe un module Python pour cela), mais dans un premier temps, nous voulons constituer une base qui reprenne l'historique des publications.
-Heureusement, il existe une archive, consituée par l'université Cornell, qui contient un grand nombre d'article déjà déposés. Cette archive peut être téléchargée dpuis **Kaggle**.
+---
 
-En complément, nous voudrons établir une veille sur le site [Hacker News], afin de collecter des informations, des commentaires, ou encore des éléments d'actualité sur les projets de recherche publiés.
+## 📁 Structure du projet
 
-Une fois cette archive installée, les différentes pmhases du projet consisteront à :
+```
+scipulse/
+├── airflow/
+│   └── dags/
+│       ├── dag_arxiv_pipeline.py    # DAG pipeline ArXiv complet
+│       └── dag_hn_poller.py         # DAG polling Hacker News
+├── data/
+│   └── arxiv-raw/                   # Données brutes ArXiv
+├── dbt/
+│   └── scipulse/
+│       └── models/
+│           ├── stg_arxiv_papers.sql # Staging ArXiv
+│           └── fct_auteurs_prolifiques.sql
+├── docker/
+│   └── logstash/
+│       └── pipeline/
+│           └── arxiv.conf           # Pipeline Logstash
+├── src/
+│   ├── enrichment/
+│   │   └── enrich_arxiv.py         # TF-IDF + croisement HN
+│   ├── ingestion/
+│   │   ├── arxiv_bulk_ingest.py    # Ingestion Python
+│   │   ├── hn_poller.py            # Polling HN API
+│   │   └── reindex_arxiv.py        # Réindexation avec mapping optimisé
+│   ├── quality/
+│   │   ├── validate_arxiv.py       # Validation Great Expectations
+│   │   ├── validate_hn.py          # Validation HN
+│   │   └── clean_arxiv.py          # Nettoyage des données
+│   ├── search/
+│   │   └── search_service.py       # Module de recherche ES
+│   ├── transformation/
+│   │   └── load_to_postgres.py     # Chargement ES → PostgreSQL
+│   └── utils/
+│       ├── mappings.py             # Mappings Elasticsearch
+│       └── pipeline_metrics.py     # Métriques de monitoring
+├── tests/
+│   └── unit/
+│       └── test_search_service.py  # Tests unitaires (13/13)
+└── docker-compose.yml
+```
 
-1. Installer l'ensmble des outils logiciels nécessaires et vérifier leur bon fonctionnement
-2. Comprendre la structure du jeu de données initial
-3. Importer les données brutes dans un espace de stockage initial (en l'occurrence MinIO)
-4. Modéliser les données de manière à configurer Elasticsearch
-5. Mettre ern œuvre un processus d'examen de la qualité des données (parenthèse DataOps)
-6. Transformer les données pour les projeter dans Elasticsearch
-7. Interroger les données avec Kibana
-8. Orchester le tout avec Airflow
-9. Eventuellement, tracer des pistes d'amélioration du pipeline
+---
 
-## Ce que vous trouverez ici :
+## 🚀 Démarrage rapide
 
-### Docker
+### Prérequis
+- Docker Desktop avec 16 Go RAM alloués
+- Python 3.10+
 
-Le fichier `docker-compose.yml` contient normalement tout ce qu'il faut pour pouvoir lancer les outils de manière fluide.
+### Installation
 
-Dans un premier temps, la solution choisie est « hybride », c'est-à-dire que les scripts Python (et Python lui-même) sont installés sur la machine locale et seules les applications sont encapsulées dans des conteneurs.
+```bash
+# 1. Cloner le projet
+git clone https://github.com/votre-repo/scipulse.git
+cd scipulse
 
-En fin de parcours, iserait peut-être nécessaire de tout mettre dans un espace virtuel Docker.
+# 2. Démarrer la stack
+docker compose up -d
 
-### Les supports
+# 3. Attendre que tous les services soient healthy
+docker compose ps
 
-Vous trouverez un certain nombre de fichier préfixés par `PAD-xx`. Ce sont les rappels théoriques à propos de toutes les étapes apr lesquelles vous devrez passer pour achever le projet. La numérotation correspond à des chapitres du projet. Elle est uniforme pour tous les types de fichiers.
+# 4. Installer les dépendances Python
+pip install elasticsearch scikit-learn great-expectations psycopg2-binary dbt-postgres requests pandas pytest
+```
 
-### Les énoncés de TP
+### Ingestion des données
 
-Tous les fichiers préfixés `TP-xxE` sont les énoncés des exercices à faire.
+```bash
+# Ingestion via Python (index arxiv-papers-raw)
+python -m src.ingestion.arxiv_bulk_ingest data/arxiv-raw/arxiv-cs-subset-100k.json
 
-### Les mémentos
+# Créer les mappings optimisés
+python -m src.utils.mappings
 
-Tous les fichiers préfixés `MEM-xx` sont des mémentos récapitulant les ressources — modules, fonctons, etc. — dont vous aurez besoin pourécrire le code de chaque étape du projet.
+# Réindexer avec le mapping optimisé
+python -m src.ingestion.reindex_arxiv
 
-### Le syllabus complet du cours :
+# Enrichissement TF-IDF
+python -m src.enrichment.enrich_arxiv --max 50000
+```
 
-- [Syllabus](Syllabus_ES.md)
+### Validation qualité
+
+```bash
+# Validation ArXiv (score : 90%)
+python -m src.quality.validate_arxiv
+
+# Nettoyage des données
+python -m src.quality.clean_arxiv
+
+# Collecte de métriques
+python -m src.utils.pipeline_metrics
+```
+
+### Tests
+
+```bash
+pytest tests/unit/test_search_service.py -v
+# → 13/13 tests passent
+```
+
+---
+
+## 📊 Dashboards Kibana
+
+Ouvrir http://localhost:5601
+
+### SciPulse — Observatoire Scientifique
+- **100 000** articles ArXiv indexés
+- **5 000** articles enrichis avec mots-clés TF-IDF
+- **96** catégories distinctes
+- Area chart : évolution temporelle par catégorie
+- Bar chart : top 20 catégories
+- Tag cloud : mots-clés les plus fréquents
+- Table : articles récents
+
+### SciPulse — Monitoring Pipeline
+- Statut Elasticsearch en temps réel
+- Volumes des index
+- Taille des index
+- Historique des métriques
+
+---
+
+## 🔍 Exemples de recherche
+
+```python
+from src.search.search_service import SciPulseSearch
+
+search = SciPulseSearch()
+
+# Recherche full-text
+results = search.full_text("transformer attention mechanism")
+
+# Articles similaires
+similar = search.more_like_this("2301.07041")
+
+# Recherche combinée avec filtres
+results = search.combined_search(
+    "neural network",
+    categories=["cs.AI", "cs.LG"],
+    date_from="2022-01-01"
+)
+```
+
+---
+
+## 🌐 Services
+
+| Service | URL | Credentials |
+|---------|-----|-------------|
+| Kibana | http://localhost:5601 | - |
+| Airflow | http://localhost:8080 | admin / admin |
+| Elasticsearch | http://localhost:9200 | - |
+| MinIO | http://localhost:9001 | minioadmin / minioadmin |
+| PostgreSQL | localhost:5432 | scipulse / scipulse |
+
+---
+
+## 📈 Métriques du projet
+
+| Métrique | Valeur |
+|----------|--------|
+| Articles indexés | 100 000 |
+| Articles enrichis (TF-IDF) | 5 000 |
+| Items Hacker News | 500 |
+| Score qualité GX | 90% (9/10) |
+| Titres nettoyés | 40 233 |
+| Tests unitaires | 13/13 ✅ |
+| Taille index ES | ~225 MB |
+
+---
+
+## 👨‍💻 Auteur
+
+Yahya — Master Data & AI, HETIC
